@@ -25,7 +25,15 @@
  *     the top of the screen and says so (`docked`);
  *   - labels let every click through (pointer-events off); cards are surfaces;
  *   - a label whose element goes away is looked for once, then hidden;
- *   - `Text on screen` off hides labels and cards (not the start card or task).
+ *   - `Text on screen` off hides labels and cards (not the start card, the task,
+ *     or the case file and its results, which are the learner's own work).
+ *
+ * The case file (kinds case_demo, case, results; deliverable.py): the learner
+ * types what they found and their reply here. What they type is kept in this
+ * tab's sessionStorage under the form's key, so a page load or a Revise keeps
+ * it; Submit sends `case_submit {id, findings, reply}` and nothing else does.
+ * Whether a value was on the page is the page's own visible text at Submit
+ * (`where`: on_page or typed), never a judgment.
  */
 
 (() => {
@@ -36,6 +44,7 @@
   const SHADOW_ROOM = 52;              // the dock scrolls, so it clips: room inside it for a card's shadow to fade
   const QUIET_SHOW_MS = 8000;          // a speech_start overlay whose speech never comes
   const ENABLED_KEY = 'frty2_tutor_text';
+  const CASE_KEY = 'frty2_case_';
   const SIDES = ['top', 'bottom', 'right', 'left'];
   const ARROW_EDGES = {bottom: ['Right', 'Bottom'], top: ['Left', 'Top'], left: ['Left', 'Bottom'], right: ['Top', 'Right']};
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -141,6 +150,37 @@
     .ov-start header b { font-size: 18px; }
     .ov-start p { font-size: 13.5px; }
 
+    .ov-card.case_demo .kicker, .ov-card.case .kicker, .ov-card.results .kicker { background: rgba(36,91,80,.10); color: ${C.teal}; }
+    .ov-card .brief { margin-top: 10px; padding: 10px 12px; border-radius: 14px; background: rgba(20,35,33,.05); border: 1px solid ${C.hair}; }
+    .ov-card .brief span { display: block; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: ${C.muted}; }
+    .ov-card .brief p { margin: 4px 0 0; white-space: pre-wrap; }
+    .ov-card .rows { margin-top: 10px; display: grid; gap: 8px; }
+    .ov-card .row label, .ov-card .reply label { display: block; font-size: 12px; font-weight: 600; color: ${C.estuary}; }
+    .ov-card .row .demo { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+    .ov-card .row .demo code { font: 500 12.5px/1.4 ${B.FONT}; ${B.LIGATURES} background: rgba(20,35,33,.06); border: 1px solid ${C.hair};
+      border-radius: 8px; padding: 3px 8px; word-break: break-word; }
+    .ov-card .row .demo code.empty { color: ${C.muted}; background: transparent; border-style: dashed; }
+    .ov-card input, .ov-card textarea { box-sizing: border-box; width: 100%; margin-top: 4px; font: 500 12.5px/1.45 ${B.FONT}; ${B.LIGATURES}
+      color: ${C.estuary}; background: #fff; border: 1px solid ${C.hair}; border-radius: 10px; padding: 6px 10px; }
+    .ov-card input:focus, .ov-card textarea:focus { outline: 2px solid ${C.teal}; outline-offset: 0; border-color: transparent; }
+    .ov-card input.means { margin-top: 6px; font-family: inherit; }
+    .ov-card textarea { min-height: 92px; resize: vertical; font-family: inherit; }
+    .ov-card .reply { margin-top: 12px; }
+    .ov-card .hint { margin-top: 2px; font-size: 11.5px; color: ${C.muted}; }
+    .ov-card.busy input, .ov-card.busy textarea { opacity: .6; }
+    .ov-card .group { margin-top: 12px; }
+    .ov-card .group > span { font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: ${C.muted}; }
+    .ov-card .res { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 6px; padding: 7px 10px;
+      border-radius: 10px; border-left: 3px solid ${C.hair}; background: rgba(20,35,33,.03); }
+    .ov-card .res.sub { margin-left: 14px; }
+    .ov-card .res b { font-size: 12.5px; font-weight: 600; }
+    .ov-card .res code { font: 500 12px/1.4 ${B.FONT}; ${B.LIGATURES} word-break: break-word; }
+    .ov-card .res em { font-style: normal; font-size: 12px; }
+    .ov-card .res small { font-size: 11px; color: ${C.muted}; }
+    .ov-card .res.ok { border-left-color: #2E9C6E; } .ov-card .res.ok em { color: #17603F; }
+    .ov-card .res.look { border-left-color: ${C.amber}; } .ov-card .res.look em { color: ${C.amberInk}; }
+    .ov-card .res.open { border-left-color: ${C.muted}; } .ov-card .res.open em { color: ${C.muted}; }
+
     @media (prefers-reduced-motion: reduce) { .ov { animation: none; } .ov-card .bar i { transition: none; } }
   `;
 
@@ -156,6 +196,15 @@
     st.dock = h('div', {class: 'ov-dock', role: 'region', 'aria-label': 'Lesson cards', 'aria-live': 'polite'});
     root.append(style, st.layer, st.dock);
     root.addEventListener('click', onClick);
+    root.addEventListener('input', onCaseInput);
+    // Typing in the case file is the learner's, not the app's: the app's own
+    // keyboard shortcuts must not see it (key events leave the shadow root).
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      root.addEventListener(type, (event) => {
+        const el = event.composedPath()[0];
+        if (el && (el.localName === 'input' || el.localName === 'textarea')) event.stopPropagation();
+      });
+    }
     try { st.enabled = sessionStorage.getItem(ENABLED_KEY) !== 'off'; } catch {}
     clearInterval(st.timer);
     st.timer = setInterval(tick, 250);
@@ -274,7 +323,126 @@
   }
 
   function build(msg) {
-    return msg.kind === 'label' ? buildLabel(msg) : buildCard(msg);
+    if (msg.kind === 'label') return buildLabel(msg);
+    if (msg.kind === 'case_demo' || msg.kind === 'case') return buildCase(msg);
+    if (msg.kind === 'results') return buildResults(msg);
+    return buildCard(msg);
+  }
+
+  // ------------------------------------------------------------------ the case file
+
+  function caseSaved(form) {
+    try { return JSON.parse(sessionStorage.getItem(CASE_KEY + form) || '{}') || {}; } catch { return {}; }
+  }
+
+  function caseSave(form, data) {
+    try { sessionStorage.setItem(CASE_KEY + form, JSON.stringify(data)); } catch {}
+  }
+
+  function briefBlock(brief) {
+    if (!brief || !brief.text) return null;
+    return h('div', {class: 'brief'}, h('span', {text: brief.from || ''}), h('p', {text: brief.text}));
+  }
+
+  function kicker(card, icon, label) {
+    card.querySelector('header').prepend(h('span', {class: 'kicker'}, h('i', {class: 'ic', 'aria-hidden': 'true', text: icon}), label));
+  }
+
+  /** case_demo: the demonstration's file, filling as the coach finds values.
+   *  case: the learner's own, with inputs, their reply, and Submit. */
+  function buildCase(msg) {
+    const demo = msg.kind === 'case_demo';
+    const saved = demo ? {} : caseSaved(msg.form || 'case');
+    const rows = (msg.rows || []).map((r) => {
+      if (demo) {
+        return h('div', {class: 'row'}, h('div', {class: 'demo'}, h('label', {text: r.label}),
+          h('code', {class: r.value ? '' : 'empty', text: r.value || '…'})));
+      }
+      const mine = (saved.rows || {})[r.key] || {};
+      const id = `ov-${msg.id}-${r.key}`;
+      return h('div', {class: 'row'},
+        h('label', {for: id, text: r.label}),
+        h('input', {id, type: 'text', autocomplete: 'off', spellcheck: 'false', 'data-case-row': r.key, 'data-case-part': 'value',
+                    'aria-label': `${r.label}: ${msg.value_label || ''}`, value: mine.value || '', placeholder: msg.value_label || ''}),
+        r.means ? h('input', {class: 'means', type: 'text', autocomplete: 'off', 'data-case-row': r.key, 'data-case-part': 'means',
+                              'aria-label': `${r.label}: ${msg.means_label || ''}`, value: mine.means || '',
+                              placeholder: msg.means_label || ''}) : null);
+    });
+    const replyId = `ov-${msg.id}-reply`;
+    const card = h('section', {class: `ov ov-card ${msg.kind} ${msg.busy ? 'busy' : ''}`, role: 'region', 'aria-label': msg.title || 'Case file',
+                               'data-case-form': demo ? null : (msg.form || 'case')},
+      h('header', null, h('b', {text: msg.title || ''}),
+        h('button', {class: 'fold', 'data-ov-fold': msg.id, 'aria-label': 'Fold or unfold', text: ICONS.minus})),
+      briefBlock(msg.brief),
+      h('div', {class: 'rows'}, rows),
+      demo ? null : h('div', {class: 'reply'},
+        h('label', {for: replyId, text: msg.reply_label || ''}),
+        msg.reply_hint ? h('div', {class: 'hint', text: msg.reply_hint}) : null,
+        h('textarea', {id: replyId, 'data-case-reply': '1', 'aria-label': msg.reply_label || 'Reply'})),
+      msg.note && !demo ? h('div', {class: 'fine', text: msg.note}) : null,
+      demo || !msg.submit ? null : h('div', {class: 'btns'},
+        h('button', {class: 'primary', 'data-ov-submit': msg.id, text: msg.busy ? '…' : msg.submit.label})));
+    if (!demo) {
+      const area = card.querySelector('textarea');
+      if (area) area.value = saved.reply || '';
+      if (msg.busy) for (const el of card.querySelectorAll('input, textarea, button[data-ov-submit]')) el.disabled = true;
+    }
+    kicker(card, ICONS.task, demo ? 'Case file' : `Case file${msg.attempt > 1 ? ` · ${msg.attempt}` : ''}`);
+    return card;
+  }
+
+  function onCaseInput(event) {
+    const el = event.composedPath()[0];
+    const card = el && el.closest && el.closest('[data-case-form]');
+    if (!card) return;
+    const form = card.dataset.caseForm;
+    const data = caseSaved(form);
+    data.rows = data.rows || {};
+    if (el.dataset.caseReply) data.reply = el.value;
+    else if (el.dataset.caseRow) {
+      const row = data.rows[el.dataset.caseRow] = data.rows[el.dataset.caseRow] || {};
+      row[el.dataset.casePart || 'value'] = el.value;
+    }
+    caseSave(form, data);
+  }
+
+  /** Normalised for "was this on the page": case, spaces and punctuation. */
+  const squash = (text) => String(text || '').toLowerCase().replace(/[^0-9a-z\u0900-\u097f]/g, '');
+
+  function submitCase(id) {
+    const item = st.items.get(id);
+    if (!item || item.msg.busy) return;
+    const card = item.el;
+    const page = squash(document.body ? document.body.innerText : '');
+    const rows = {};
+    for (const input of card.querySelectorAll('input[data-case-row]')) {
+      const row = rows[input.dataset.caseRow] = rows[input.dataset.caseRow] || {key: input.dataset.caseRow};
+      row[input.dataset.casePart || 'value'] = input.value.trim();
+    }
+    const findings = Object.values(rows).map((r) => ({...r, where: r.value ? (squash(r.value) && page.includes(squash(r.value)) ? 'on_page' : 'typed') : ''}));
+    const area = card.querySelector('textarea[data-case-reply]');
+    item.msg.busy = true;
+    rerender(item);
+    st.deps.send({type: 'case_submit', id, findings, reply: area ? area.value.trim() : '', t: Date.now()});
+  }
+
+  /** results: row by row, each with what was found and its tone. */
+  function buildResults(msg) {
+    const buttons = msg.buttons || [];
+    const card = h('section', {class: 'ov ov-card results', role: 'region', 'aria-label': msg.title || 'Results'},
+      h('header', null, h('b', {text: msg.title || ''}),
+        h('button', {class: 'fold', 'data-ov-fold': msg.id, 'aria-label': 'Fold or unfold', text: ICONS.minus})),
+      (msg.groups || []).map((g) => h('div', {class: 'group'}, h('span', {text: g.title || ''}),
+        (g.rows || []).map((r) => h('div', {class: `res ${r.tone || 'open'} ${r.sub ? 'sub' : ''}`},
+          h('b', {text: r.label || ''}),
+          r.value ? h('code', {text: r.value}) : null,
+          h('em', {text: r.result || ''}),
+          r.note ? h('small', {text: r.note}) : null)))),
+      msg.note ? h('div', {class: 'fine', text: msg.note}) : null,
+      buttons.length ? h('div', {class: 'btns'}, buttons.map((b, i) =>
+        h('button', {class: i === 0 ? 'primary' : '', 'data-ov-btn': b.id, 'data-ov-id': msg.id, text: b.label}))) : null);
+    kicker(card, ICONS.done, 'Results');
+    return card;
   }
 
   function buildLabel(msg) {
@@ -453,11 +621,14 @@
   function onClick(event) {
     const button = event.target.closest && event.target.closest('button');
     if (!button) return;
-    if (button.dataset.ovBtn) {
+    if (button.dataset.ovSubmit) {
+      submitCase(button.dataset.ovSubmit);
+    } else if (button.dataset.ovBtn) {
       const id = button.dataset.ovId;
       const which = button.dataset.ovBtn;
       send('click', id, {button: which});
       if (which === 'got_it') remove(id, true);
+      if (which === 'finish' || which === 'revise') for (const b of button.parentElement.querySelectorAll('button')) b.disabled = true;
       if (which.startsWith('start_')) {
         for (const b of button.parentElement.querySelectorAll('button')) b.disabled = true;
         button.textContent = '…';
@@ -481,7 +652,7 @@
 
   // ------------------------------------------------------------------ text on or off
 
-  const keepsWhenOff = (item) => item.msg.kind === 'start' || item.msg.kind === 'task';
+  const keepsWhenOff = (item) => ['start', 'task', 'case_demo', 'case', 'results'].includes(item.msg.kind);
   function applyEnabled(item) { item.el.classList.toggle('off', !st.enabled && !keepsWhenOff(item)); }
 
   function setEnabled(on) {

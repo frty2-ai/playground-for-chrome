@@ -9,7 +9,8 @@
  * which start the live tutor in the byte's app tab (optional `mode`: "demo",
  * the tutor does each step, or "follow", the learner does it after the
  * tutor's line); the page hears back `frty2:tutor_started {ok, error?, detail?, mic?}`
- * and, when that lesson ends, `frty2:tutor_ended {byte_id, reason, done}`.
+ * and, when that lesson ends, `frty2:tutor_ended {byte_id, reason, done, case}` (`case`: the
+ * learner's receipt for a hand-in, {receipt, state}, or null).
  */
 
 // The manifest and the partner-origin registration (background.js) may both
@@ -80,7 +81,8 @@ chrome.runtime.onMessage.addListener((message) => {
     window.postMessage({type: 'frty2:tutor_pending', byte_id: message.byte_id}, '*');
   }
   if (message && message.type === 'tutor_ended') {
-    window.postMessage({type: 'frty2:tutor_ended', byte_id: message.byte_id, reason: message.reason, done: Boolean(message.done)}, '*');
+    window.postMessage({type: 'frty2:tutor_ended', byte_id: message.byte_id, reason: message.reason, done: Boolean(message.done),
+                        case: message.case || null}, '*');
   }
   return false;
 });

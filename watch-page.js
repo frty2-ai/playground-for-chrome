@@ -9,7 +9,7 @@
  * worker opens that when a watch ends).
  */
 
-const DEFAULT_API = 'https://api.frty2.wawm.ai';
+const DEFAULT_API = 'https://api.playground.frty2.ai';
 const EXPERT_KEY = 'frty2_expert';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -96,10 +96,10 @@ async function renderAccount() {
   $('signin').hidden = true;
   if (link && link.token) {
     $('accountLine').innerHTML = `Linked to the expert session <b>${esc(link.session.title)}</b> (${esc(link.session.app.name)}) at ${esc(link.api_base)}.
-      New recordings upload into it while you record and become lessons when you stop. No sign-in is needed.`;
+      New recordings upload into it while you record. When you stop, go back to Claude and say you're done. No sign-in is needed.`;
     button('Unlink', async () => { await chrome.storage.local.remove('frty2_watch_session'); renderAccount(); refresh(); });
   } else if (current && current.token) {
-    $('accountLine').innerHTML = `Signed in as <b>${esc(current.email)}</b> at ${esc(current.api_base)}. New recordings upload while you record and become lessons when you stop.`;
+    $('accountLine').innerHTML = `Signed in as <b>${esc(current.email)}</b> at ${esc(current.api_base)}. New recordings upload while you record.`;
     button('Sign out', async () => { await chrome.storage.local.remove(EXPERT_KEY); renderAccount(); refresh(); });
   } else {
     $('accountLine').textContent = 'Not linked to an expert session and not signed in, so new recordings stay on this computer. '
@@ -219,7 +219,7 @@ async function stageOf(rec, live) {
   const where = upload.kind === 'session' ? `the expert session “${rec.meta.title || ''}”` : 'Frty2';
   if (live) {
     return {step: 0, tone: 'now', pending, title: uploader ? 'Recording, and uploading as you go' : 'Recording',
-            detail: uploader ? `${pending} part${pending === 1 ? '' : 's'} waiting to go to ${where}. Lessons are built when you press Stop.`
+            detail: uploader ? `${pending} part${pending === 1 ? '' : 's'} waiting to go to ${where}. When you press Stop, the rest goes up by itself.`
               : 'Saved on this computer as you record.', button: 'Recording…', action: null, uploading: Boolean(uploader)};
   }
   const uploaded = Boolean(upload.finished) && !pending;
@@ -231,8 +231,8 @@ async function stageOf(rec, live) {
     }
     if (!uploader) {
       return {step: -1, tone: 'idle', pending, title: 'On this computer only',
-              detail: 'It was recorded without an expert session or a sign-in. Sign in above, then upload it to turn it into lessons.',
-              button: 'Upload and build lessons', action: null};
+              detail: 'It was recorded without an expert session or a sign-in. Sign in above, then upload it.',
+              button: 'Upload', action: null};
     }
     if (working || upload.created) {
       const total = await WatchStore.countParts(rec.id);
@@ -243,8 +243,8 @@ async function stageOf(rec, live) {
               progress: total ? sent / total : 0, button: 'Uploading…', action: null, uploading: true};
     }
     return {step: -1, tone: 'idle', pending, title: 'Ready to upload',
-            detail: 'Uploads the recording, then turns it into lessons and a link for learners. Nothing else to press.',
-            button: 'Upload and build lessons', action: 'upload'};
+            detail: 'Uploads the recording and studies it. Nothing else to press.',
+            button: 'Upload', action: 'upload'};
   }
   const lessons = rec.lessons;
   if (!lessons) {
@@ -252,11 +252,12 @@ async function stageOf(rec, live) {
   }
   const step = Math.max(0, Math.min(4, Number(lessons.step) || 0));
   const labels = {queued: 'Starting…', understanding: 'Analysing…', writing: 'Writing lessons…', checking: 'Checking…',
-                  uploading: 'Finishing…', ready: 'Lessons ready', review: 'Waiting for review'};
+                  uploading: 'Finishing…', ready: 'Lessons ready', review: 'Waiting for review', understood: 'Ready'};
   const base = {pending, title: lessons.title || 'Uploaded', detail: lessons.detail || '', button: labels[lessons.state] || 'Uploaded', action: null};
   if (lessons.busy) return {...base, step: Math.max(1, step), tone: 'now', follow: true};
   if (lessons.state === 'ready') return {...base, step: 4, tone: 'done', link: moduleLink(rec), module: lessons.module};
   if (lessons.state === 'review') return {...base, step: 4, tone: 'wait'};
+  if (lessons.state === 'understood') return {...base, step: 2, tone: 'wait'};
   if (lessons.state === 'failed') return {...base, step: Math.max(1, step), tone: 'bad'};
   // Uploaded, and nothing is being built (too short, switched off, cut short…): the upload itself is done.
   return {...base, step: 1, tone: 'wait', stopped: true};

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Frty2 Guide for Zoho CRM",
-  "version": "0.8.1",
-  "description": "Frty2 inside the application: a ghost cursor that teaches learners in their own Zoho CRM, Watch, which records an expert using an app while they explain it, and a live voice tutor in any app.",
+  "name": "Frty2 Playground",
+  "version": "0.9.0",
+  "description": "Frty2 Playground in the browser: record an expert using a web app while they explain it, and learn in your own app with a live voice tutor and a guiding cursor.",
   "permissions": [
     "storage",
     "unlimitedStorage",
@@ -19,6 +19,7 @@
     "https://*.zoho.eu/*",
     "http://localhost/*",
     "http://127.0.0.1/*",
+    "https://*.frty2.ai/*",
     "https://*.wawm.ai/*",
     "https://*.vercel.app/*",
     "https://*.trycloudflare.com/*"
@@ -31,7 +32,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Frty2 Guide"
+    "default_title": "Frty2 Playground"
   },
   "commands": {
     "watch-toggle": {
@@ -83,6 +84,7 @@
       "matches": [
         "http://localhost/*",
         "http://127.0.0.1/*",
+        "https://*.frty2.ai/*",
         "https://*.wawm.ai/*",
         "https://*.vercel.app/*"
       ],

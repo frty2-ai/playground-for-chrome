@@ -99,6 +99,7 @@
       case 'ready':
         ui.title = pickText(msg.byte && msg.byte.title) || ui.title;
         ui.mode = msg.mode || '';
+        if (msg.coach && msg.coach.name) ui.coach = msg.coach;     // the coach's words, from the server
         break;
       case 'overlay':
         if (ov) ov.handle(msg);
@@ -120,6 +121,7 @@
         }
         return;
       case 'floor':
+        if ((msg.state || '') !== ui.floor) onFloorChange(msg.state || '');
         ui.floor = msg.state || '';
         ui.floorText = msg.text || '';
         break;
@@ -282,6 +284,8 @@
       case 'park':
         await parkCursor();
         return {ok: true};
+      case 'introduce':
+        return introduce(a.value || {});
       case 'navigate':
         return navigate(a);
       default:
@@ -360,6 +364,8 @@
   function match(have, want) {
     if (!want || !have) return 0;
     if (have === want) return 100;
+    // The recorder cuts long text and ends it with "…": the element whose text starts with what was kept.
+    if (want.endsWith('…')) return have.length >= want.length && have.startsWith(want.slice(0, -1)) ? 90 : 0;
     const bare = have.replace(/[:*]+\s*$/, '').trim();
     if (bare === want) return 95;
     if (have.length > want.length + 60) return 0;
@@ -369,7 +375,9 @@
   }
 
   // Anything that can carry the target's words; non-interactive ones score lower.
-  const candidates = () => `${INTERACTIVE}, h1, h2, h3, h4, h5, h6, p, td, th, li, dt, dd, span, div, img[alt], [aria-label]`;
+  // Table rows too: an app may take the click on the row itself, which has no role or name of its own.
+  const ROW = 'tr, [role="row"]';
+  const candidates = () => `${INTERACTIVE}, h1, h2, h3, h4, h5, h6, p, td, th, ${ROW}, li, dt, dd, span, div, img[alt], [aria-label]`;
 
   function scoreOf(el, target) {
     const field = el.matches(FIELD);
@@ -403,6 +411,12 @@
     }
     if (!field && !el.matches(INTERACTIVE) && typeof el.onclick !== 'function' && getComputedStyle(el).cursor !== 'pointer') score -= 30;
     score -= Math.min(25, el.querySelectorAll('*').length / 2);     // the innermost match
+    if (target.row) {
+      // The same words in two places ("W24X55" in the list and as the heading
+      // of its details): the one in the row the expert used.
+      const row = closestAcross(el, ROW);
+      if (row && norm(collapse(row.innerText, 100)) === norm(target.row)) score += 12;
+    }
     return score;
   }
 
@@ -531,7 +545,22 @@
     await wait(250);
     spotlight(null);
     const got = field.isContentEditable ? field.innerText.trim() : field.value;
-    return got === value || field.isContentEditable ? {ok: true} : {ok: false, detail: 'value_rejected'};
+    if (field.isContentEditable || got === value) return {ok: true};
+    return kept(value, got) ? {ok: true, detail: 'reformatted'} : {ok: false, detail: 'value_rejected'};
+  }
+
+  /** Did the field keep what was typed? Apps rewrite a value as they take it
+   *  ("10" becomes "10'", "8" becomes "8.00"). The same text, or the same
+   *  number with at most a unit after it, was kept; anything else (cut short,
+   *  replaced, cleared) was not, and the learner must not be shown it as done. */
+  const NUMBER = /^([-+]?(?:\d[\d,]*\.?\d*|\.\d+))\s*(\D{0,6})$/;
+  function kept(value, got) {
+    const typed = String(value).trim(), have = String(got == null ? '' : got).trim();
+    if (norm(typed) === norm(have)) return true;
+    const a = NUMBER.exec(typed), b = NUMBER.exec(have);
+    if (!a || !b) return false;
+    const unit = (m) => m[2].trim().toLowerCase();
+    return Number(a[1].replace(/,/g, '')) === Number(b[1].replace(/,/g, '')) && (!unit(a) || unit(a) === unit(b));
   }
 
   async function doSelect(el, value) {
@@ -973,8 +1002,94 @@
   const LISTENERS = [
     ['click', onClick], ['dblclick', onClick], ['contextmenu', onClick],
     ['keydown', onKey], ['input', onInput], ['change', onChange], ['focusout', onFocusOut], ['submit', onSubmit],
-    ['paste', onPaste], ['dragstart', onDrag], ['drop', onDrag],
+    ['paste', onPaste], ['dragstart', onDrag], ['drop', onDrag], ['pointermove', onPointer],
   ];
+
+  // ------------------------------------------------------------------ who is who (orientation.py)
+  // The learner's own pointer, watched passively: where it is (for the "You"
+  // and "Your turn" marks), and, once the coach has asked them to move it,
+  // one `pointer` event when it has moved. Movement is never reported otherwise.
+
+  const ORIENT_MOVE_PX = 40;
+  const MARK_MS = 3500;
+  const me = {x: null, y: null, armed: false, travel: 0, markUntil: 0, markText: '', fine: true};
+
+  function onPointer(event) {
+    if (!event.isTrusted || event.pointerType === 'touch') return;
+    if (me.x !== null) me.travel += Math.hypot(event.clientX - me.x, event.clientY - me.y);
+    me.x = event.clientX; me.y = event.clientY;
+    if (me.armed && me.travel >= ORIENT_MOVE_PX) {
+      me.armed = false;
+      emit('pointer', {moved: true});
+      showMark((ui.coach && ui.coach.you) || 'You');
+    }
+    if (Date.now() < me.markUntil) placeMark();
+  }
+
+  function showMark(text) {
+    const mark = $('youmark');
+    if (!mark || me.x === null) return;
+    mark.textContent = text;
+    me.markUntil = Date.now() + MARK_MS;
+    placeMark();
+    mark.classList.add('on');
+    setTimeout(() => { if (Date.now() >= me.markUntil) mark.classList.remove('on'); }, MARK_MS + 50);
+  }
+
+  function placeMark() {
+    const mark = $('youmark');
+    if (!mark) return;
+    mark.style.transform = `translate(${clamp(me.x + 18, 4, innerWidth - 120)}px, ${clamp(me.y + 20, 4, innerHeight - 40)}px)`;
+  }
+
+  /** The coach's pointer says it is the coach's: to the middle of the screen
+   *  with its full tag, a circle and a pulse (full); or a pulse where it is
+   *  with the tag for three seconds (short). Returns once it has drawn
+   *  attention; the tag goes back by itself. */
+  async function introduce(v) {
+    showCursor();
+    const g = $('ghost');
+    const tag = $('gname');
+    if (tag && ui.coach && ui.coach.tag) tag.textContent = ui.coach.tag;
+    g.classList.add('intro');
+    if (v.form === 'full') {
+      const x = innerWidth * 0.5, y = innerHeight * 0.42;
+      await glideTo(x, y);
+      const frames = [];
+      for (let i = 0; i <= 24; i += 1) {
+        const k = (i / 24) * Math.PI * 2;
+        frames.push({transform: `translate(${x + 46 * Math.cos(k)}px, ${y + 30 * Math.sin(k)}px)`});
+      }
+      if (ghost.anim) ghost.anim.cancel();
+      ghost.anim = g.animate(frames, {duration: 1300, easing: 'ease-in-out'});
+      await ghost.anim.finished.catch(() => {});
+      place(x, y);
+      if (!v.touch) { me.travel = 0; me.armed = true; }
+      try { chrome.runtime.sendMessage({type: 'tutor_oriented'}).catch(() => {}); } catch {}
+    }
+    setTimeout(() => {
+      g.classList.remove('intro');
+      if (tag) tag.textContent = coachName();
+      me.armed = false;
+    }, v.form === 'full' ? 12000 : 3000);
+    return {ok: true};
+  }
+
+  const coachName = () => (ui.coach && ui.coach.name) || B.NAME;
+
+  /** The lesson waits for the learner (follow mode's step, or the task): the
+   *  coach's pointer rests, its tag says whose turn it is, and the learner's
+   *  own pointer gets a "Your turn" mark for a moment. */
+  function onFloorChange(state) {
+    const g = $('ghost');
+    const tag = $('gname');
+    const theirs = state === 'waiting' || state === 'watching';
+    if (g) g.classList.toggle('resting', theirs);
+    if (tag && !(g && g.classList.contains('intro'))) {
+      tag.textContent = theirs ? ((ui.coach && ui.coach.your_turn) || 'Your turn') : coachName();
+    }
+    if (theirs) showMark((ui.coach && ui.coach.your_turn) || 'Your turn');
+  }
 
   function install() {
     for (const [type, fn] of LISTENERS) window.addEventListener(type, fn, true);
@@ -1040,6 +1155,14 @@
     .ghost.talking .bars i:nth-child(3) { animation-delay: 240ms; }
     @keyframes eq { 0%, 100% { height: 3px; } 50% { height: 12px; } }
     .ghost.flipx .tag { left: auto; right: 12px; border-radius: 14px 4px 14px 14px; }
+    .ghost.intro .halo { animation-duration: 1.1s; width: 64px; height: 64px; left: -30px; top: -30px; }
+    .ghost.intro .tag { font-size: 14px; padding: 7px 14px 7px 11px; box-shadow: 0 0 0 3px rgba(69,214,154,.45), 0 8px 20px rgba(20,35,33,.4); }
+    .ghost.resting { opacity: .62; }
+    .ghost.resting .halo { animation: none; opacity: 0; }
+    .youmark { position: fixed; left: 0; top: 0; z-index: 10; pointer-events: none; opacity: 0; transition: opacity 200ms ease;
+      background: ${C.chalk}; color: ${C.estuary}; border: 2px solid ${C.estuary}; font-size: 12.5px; font-weight: 700;
+      padding: 3px 10px; border-radius: 4px 12px 12px 12px; box-shadow: 0 4px 12px rgba(20,35,33,.3); white-space: nowrap; }
+    .youmark.on { opacity: 1; }
     .ghost.flipy .tag { top: auto; bottom: 10px; }
     .ripple { position: fixed; width: 54px; height: 54px; border-radius: 50%; border: 4px solid ${C.teal}; pointer-events: none; z-index: 8;
       transform: translate(-50%, -50%) scale(.3); opacity: 0; }
@@ -1127,12 +1250,13 @@
       h('div', {class: 'ghost', id: 'ghost'}, h('div', {class: 'body'}, h('div', {class: 'halo'}),
         h('svg:svg', {viewBox: '0 0 46 52'}, h('svg:path', {d: B.CURSOR_PATH,
                                                             fill: C.teal, stroke: C.chalk, 'stroke-width': '3', 'stroke-linejoin': 'round'})),
-        h('div', {class: 'tag'}, h('span', {class: 'bars'}, h('i'), h('i'), h('i')), h('span', {text: B.NAME})))),
+        h('div', {class: 'tag'}, h('span', {class: 'bars'}, h('i'), h('i'), h('i')), h('span', {id: 'gname', text: coachName()})))),
+      h('div', {class: 'youmark', id: 'youmark'}),
       h('div', {class: 'ripple', id: 'ripple'}),
       h('div', {class: 'spot', id: 'spot'}),
       h('div', {class: 'panel', id: 'panel'},
         h('div', {class: 'head'},
-          h('span', {class: 'brand'}, h('span', {class: 'mark', text: '42'}), h('span', {text: B.NAME.replace(/^42\s*/, '')})),
+          h('span', {class: 'brand'}, h('span', {class: 'mark', text: '42'}), h('span', {id: 'bname', text: coachName().replace(/^42\s*/, '')})),
           h('button', {class: 'live', 'data-a': 'pause', id: 'live'}, h('span', {class: 'dot', id: 'dot'}), h('span', {class: 'state', id: 'state'}),
             h('span', {class: 'mic', id: 'mic', title: 'Your microphone', text: ICONS.mic})),
           h('button', {'data-a': 'text', id: 'text', title: 'Text on screen: on or off', 'aria-label': 'Text on screen', text: ICONS.text}),
@@ -1212,7 +1336,7 @@
     // Who has the floor, from the server: its words, in the lesson's language.
     const DOT = {listening: 'listening', thinking: 'thinking', speaking: 'speaking', watching: 'watching',
                  waiting: 'waiting', paused: 'paused', reconnecting: 'reconnecting', restoring: 'thinking',
-                 looking: 'thinking'};
+                 looking: 'thinking', orienting: 'waiting', checking: 'thinking'};
     if (ui.floor && DOT[ui.floor]) return [DOT[ui.floor], ui.floorText || ui.floor];
     if (ui.speaking) return ['speaking', 'Speaking'];
     return ['listening', 'Listening'];
@@ -1274,6 +1398,10 @@
       : ui.mic === 'muted' ? 'Your microphone sends no sound' : 'Microphone off';
     const ghostEl = $('ghost');
     if (ghostEl) ghostEl.classList.toggle('talking', ui.speaking && !ui.paused);
+    const bname = $('bname');
+    if (bname) bname.textContent = coachName().replace(/^42\s*/, '');
+    const gname = $('gname');
+    if (gname && ghostEl && !ghostEl.classList.contains('intro') && !ghostEl.classList.contains('resting')) gname.textContent = coachName();
   }
 
   // ------------------------------------------------------------------ the cursor (as ghost.js)

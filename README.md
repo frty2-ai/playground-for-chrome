@@ -1,4 +1,4 @@
-# Frty2 Guide for Zoho CRM (Chrome extension)
+# Frty2 Playground (Chrome extension)
 
 The ghost cursor, plus Watch (below) for experts and the live Tutor (below) for any app. The ghost runs inside the learner's own Zoho CRM tab, shows a skill
 while narrating it, hands over, answers questions, and speaks the nudges and
@@ -189,7 +189,7 @@ needed on the demo machine.
    and unzip it. On a Mac that gives a folder `playground-for-chrome-main`
    in Downloads with `manifest.json` directly inside it.
 2. Chrome → `chrome://extensions` → turn on **Developer mode** (top right).
-3. **Load unpacked** → choose that folder. "Frty2 Guide for Zoho CRM" appears
+3. **Load unpacked** → choose that folder. "Frty2 Playground" appears
    with its icon; pin it from the puzzle-piece menu if you like.
 4. Sign in to the learner app (https://frty2-learner.vercel.app), open the
    module, **Get my account**, **Open Zoho CRM** and sign in there as that
@@ -214,7 +214,7 @@ button after replacing the folder (or Load unpacked the new folder).
 - **Automatic:** the lesson page's **Connect the guide** button posts the
   session id, the learner's token and the API base to `bridge.js`, which the
   service worker stores. Any `crm.zoho.*` tab then shows the guide.
-- **Fallback:** click the extension icon (puzzle piece → Frty2 Guide). The
+- **Fallback:** click the extension icon (puzzle piece → Frty2 Playground). The
   API address is the backend the lesson page talks to, pre-filled from the
   page's own ping (`https://api.frty2.wawm.ai` for the hosted demo;
   `http://localhost:8080` only when the backend runs on your machine). The

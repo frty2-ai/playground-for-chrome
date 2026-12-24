@@ -1,6 +1,6 @@
 // The hosted Frty2 API. The lesson page announces the one it actually uses
 // (bridge.js stores it as `frty2_api_base`), so this is only the last resort.
-const DEFAULT_API = 'https://api.frty2.wawm.ai';
+const DEFAULT_API = 'https://api.playground.frty2.ai';
 
 const statusEl = document.getElementById('status');
 const apiEl = document.getElementById('api');

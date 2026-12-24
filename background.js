@@ -317,7 +317,7 @@ function updateWatchBadge() {
   const badge = BADGES[state];
   chrome.action.setBadgeText({text: badge ? badge[0] : ''});
   if (badge) chrome.action.setBadgeBackgroundColor({color: badge[1]});
-  chrome.action.setTitle({title: badge ? badge[2] : 'Frty2 Guide'});
+  chrome.action.setTitle({title: badge ? badge[2] : 'Frty2 Playground'});
 }
 
 async function saveWatch() {
@@ -624,7 +624,7 @@ chrome.runtime.onStartup.addListener(() => { resumeUploads().catch(() => {}); })
 
 const PARTNER_BRIDGE_ID = 'frty2-partner-bridge';
 const PARTNER_ALARM = 'frty2-partner-origins';
-const PARTNER_DEFAULT_API = 'https://api.frty2.wawm.ai';
+const PARTNER_DEFAULT_API = 'https://api.playground.frty2.ai';
 
 function staticBridgeMatches(origin) {
   const scripts = chrome.runtime.getManifest().content_scripts || [];
@@ -712,9 +712,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
 //                          tutor_capture {max}        -> {ok, data} the visible tab, JPEG base64
 //                          tutor_nav {id, url}        a navigate action is leaving this page
 //                          tutor_open_setup, tutor_need_eyes (the start card was clicked)
+//                          tutor_oriented (the coach introduced its pointer: remembered for this sitting)
 //   from tutor-audio.js:   tutor_from_audio {tabId, msg}   relayed to the tab as {type: "tutor_msg", msg}
 // To tutor.js also: {type: "tutor_end", reason}. To the page that started the
-// lesson (through bridge.js): {type: "tutor_ended", byte_id, reason, done}.
+// lesson (through bridge.js): {type: "tutor_ended", byte_id, reason, done, case?: {receipt, state}}.
 
 const TUTOR_KEY = 'frty2_tutor';            // chrome.storage.session: survives a worker restart
 // Injected in this order on every page of the tutor's tab: placement, the
@@ -722,6 +723,7 @@ const TUTOR_KEY = 'frty2_tutor';            // chrome.storage.session: survives 
 const TUTOR_FILES = ['vendor/floating-ui/floating-ui.core.umd.min.js', 'vendor/floating-ui/floating-ui.dom.umd.min.js',
                      'vendor/fira-code-nerd/fira-code-nerd.js', 'brand.js', 'tutor-overlay.js', 'tutor.js'];
 const TUTOR_CACHED = new Set(['ready', 'state', 'link', 'bye', 'error']);
+const ORIENTED_KEY = 'frty2_tutor_oriented_at';    // the coach's full introduction, this browser sitting
 
 let tutor = null;                          // {tabId, api_base, byte_id, language, origin, cache, actions, paused, pendingNav, navByTutor}
 const tutorLoaded = chrome.storage.session.get(TUTOR_KEY).then((stored) => { tutor = stored[TUTOR_KEY] || tutor; }).catch(() => {});
@@ -848,11 +850,17 @@ async function startTutor(message, sender) {
     await saveTutor();
     await chrome.scripting.executeScript({target: {tabId: tab.id}, files: TUTOR_FILES});
     const [{result: page}] = await chrome.scripting.executeScript({
-      target: {tabId: tab.id}, func: () => ({url: location.href, title: document.title, viewport: [innerWidth, innerHeight]}),
+      target: {tabId: tab.id}, func: () => ({url: location.href, title: document.title, viewport: [innerWidth, innerHeight],
+                                             // A screen with no mouse: the coach does not ask them to move one.
+                                             touch: matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches}),
     });
+    // When the coach last introduced its pointer in this browser sitting (orientation.py: auto).
+    const orientedAt = (await chrome.storage.session.get(ORIENTED_KEY))[ORIENTED_KEY];
     await ensureOffscreen();
     const hello = {type: 'hello', token: message.token, byte_id: message.byte_id, language: tutor.language,
                    page: {url: cleanUrl(page.url), title: page.title, viewport: page.viewport},
+                   touch: Boolean(page.touch),
+                   ...(orientedAt ? {oriented_ago_s: Math.round((Date.now() - orientedAt) / 1000)} : {}),
                    // For the run's trace: which build and browser this was.
                    client: {extension: chrome.runtime.getManifest().version, user_agent: navigator.userAgent,
                             languages: navigator.languages},
@@ -877,7 +885,11 @@ async function stopTutor(reason, {sendStop = true} = {}) {
   await saveTutor();
   if (fromTabId !== null && fromTabId !== undefined) {
     const done = Boolean(cache && cache.bye && cache.bye.reason === 'done');
-    chrome.tabs.sendMessage(fromTabId, {type: 'tutor_ended', byte_id: byteId, reason, done}, () => void chrome.runtime.lastError);
+    // A lesson that ends in a hand-in: the learner's receipt, so the page that
+    // started it can show their results (deliverable.py, cases.py).
+    const handIn = cache && cache.bye && cache.bye.case && cache.bye.case.receipt
+      ? {receipt: String(cache.bye.case.receipt), state: String(cache.bye.case.state || '')} : null;
+    chrome.tabs.sendMessage(fromTabId, {type: 'tutor_ended', byte_id: byteId, reason, done, case: handIn}, () => void chrome.runtime.lastError);
   }
   if (sendStop) await toTutorAudio({type: 'send', msg: {type: 'control', action: 'stop'}}).catch(() => {});
   await toTutorAudio({type: 'close', reason}).catch(() => {});
@@ -975,6 +987,10 @@ function handleTutorMessage(message, sender, sendResponse) {
       return false;
     case 'tutor_open_setup':
       chrome.tabs.create({url: chrome.runtime.getURL('watch.html#setup')});
+      sendResponse({ok: true});
+      return false;
+    case 'tutor_oriented':
+      chrome.storage.session.set({[ORIENTED_KEY]: Date.now()}).catch(() => {});
       sendResponse({ok: true});
       return false;
     case 'tutor_need_eyes':
